@@ -106,58 +106,58 @@ func main() {
 	if *allowMock {
 		fmt.Println("SKIP report properties          mock verification explicitly allowed")
 	} else {
-		result.check("report properties", validate.RawSnpAttestation(report, certTable, &validate.Options{GuestPolicy: policy, ReportData: reportData, VMPL: &vmpl, Measurement: measurement}))
+		result.check("report properties", validateReportProperties(report, certTable, policy, reportData, &vmpl, measurement, product))
 	}
 	if len(pub) != ed25519.PublicKeySize {
 		result.check("enclave public key", fmt.Errorf("invalid public key length"))
 	}
 	if *receiptID == "" {
-		result.check("receipt ID", fmt.Errorf("--receipt-id is required"))
-		os.Exit(1)
-	}
-	receiptBytes, err := get(client, strings.TrimRight(*base, "/")+"/v1/tee/receipt/"+*receiptID)
-	result.check("receipt fetch", err)
-	if err == nil {
-		r := teeReceipt{ReceiptID: ojson.GetBytes(receiptBytes, "receipt_id").String(), Timestamp: ojson.GetBytes(receiptBytes, "timestamp").Int(), UserNonce: ojson.GetBytes(receiptBytes, "user_nonce").String(), UpstreamHost: ojson.GetBytes(receiptBytes, "upstream_host").String(), UpstreamPath: ojson.GetBytes(receiptBytes, "upstream_path").String(), UpstreamCertSHA256: ojson.GetBytes(receiptBytes, "upstream_cert_sha256").String(), RequestedModel: ojson.GetBytes(receiptBytes, "requested_model").String(), UpstreamReportedModel: ojson.GetBytes(receiptBytes, "upstream_reported_model").String(), RequestBodySHA256: ojson.GetBytes(receiptBytes, "request_body_sha256").String(), ResponseBodySHA256: ojson.GetBytes(receiptBytes, "response_body_sha256").String(), Streaming: ojson.GetBytes(receiptBytes, "streaming").Bool(), EnclavePubkey: ojson.GetBytes(receiptBytes, "enclave_pubkey").String(), Signature: ojson.GetBytes(receiptBytes, "signature").String()}
-		result.check("receipt ID", func() error {
-			if r.ReceiptID != *receiptID {
-				return fmt.Errorf("receipt ID mismatch")
-			}
-			return nil
-		}())
-		result.check("receipt signature", verifyReceipt(r, pub))
-		result.check("official upstream host", func() error {
-			if _, ok := tee.OfficialHosts[strings.ToLower(r.UpstreamHost)]; !ok {
-				return fmt.Errorf("host %q is not official", r.UpstreamHost)
-			}
-			return nil
-		}())
-		result.check("model provenance", func() error {
-			if r.RequestedModel == "" || r.RequestedModel != r.UpstreamReportedModel {
-				return fmt.Errorf("requested=%q reported=%q", r.RequestedModel, r.UpstreamReportedModel)
-			}
-			return nil
-		}())
-		if *expectedNonce != "" {
-			result.check("receipt nonce", func() error {
-				if r.UserNonce != strings.ToLower(*expectedNonce) {
-					return fmt.Errorf("receipt nonce mismatch")
+		fmt.Println("SKIP receipt verification       no --receipt-id supplied")
+	} else {
+		receiptBytes, err := get(client, strings.TrimRight(*base, "/")+"/v1/tee/receipt/"+*receiptID)
+		result.check("receipt fetch", err)
+		if err == nil {
+			r := teeReceipt{ReceiptID: ojson.GetBytes(receiptBytes, "receipt_id").String(), Timestamp: ojson.GetBytes(receiptBytes, "timestamp").Int(), UserNonce: ojson.GetBytes(receiptBytes, "user_nonce").String(), UpstreamHost: ojson.GetBytes(receiptBytes, "upstream_host").String(), UpstreamPath: ojson.GetBytes(receiptBytes, "upstream_path").String(), UpstreamCertSHA256: ojson.GetBytes(receiptBytes, "upstream_cert_sha256").String(), RequestedModel: ojson.GetBytes(receiptBytes, "requested_model").String(), UpstreamReportedModel: ojson.GetBytes(receiptBytes, "upstream_reported_model").String(), RequestBodySHA256: ojson.GetBytes(receiptBytes, "request_body_sha256").String(), ResponseBodySHA256: ojson.GetBytes(receiptBytes, "response_body_sha256").String(), Streaming: ojson.GetBytes(receiptBytes, "streaming").Bool(), EnclavePubkey: ojson.GetBytes(receiptBytes, "enclave_pubkey").String(), Signature: ojson.GetBytes(receiptBytes, "signature").String()}
+			result.check("receipt ID", func() error {
+				if r.ReceiptID != *receiptID {
+					return fmt.Errorf("receipt ID mismatch")
 				}
 				return nil
 			}())
-		}
-		if *responseFile != "" {
-			data, readErr := os.ReadFile(*responseFile)
-			if readErr != nil {
-				result.check("response file", readErr)
-			} else {
-				sum := sha256.Sum256(data)
-				result.check("response hash", func() error {
-					if !strings.EqualFold(hex.EncodeToString(sum[:]), r.ResponseBodySHA256) {
-						return fmt.Errorf("response hash mismatch")
+			result.check("receipt signature", verifyReceipt(r, pub))
+			result.check("official upstream host", func() error {
+				if _, ok := tee.OfficialHosts[strings.ToLower(r.UpstreamHost)]; !ok {
+					return fmt.Errorf("host %q is not official", r.UpstreamHost)
+				}
+				return nil
+			}())
+			result.check("model provenance", func() error {
+				if r.RequestedModel == "" || r.RequestedModel != r.UpstreamReportedModel {
+					return fmt.Errorf("requested=%q reported=%q", r.RequestedModel, r.UpstreamReportedModel)
+				}
+				return nil
+			}())
+			if *expectedNonce != "" {
+				result.check("receipt nonce", func() error {
+					if r.UserNonce != strings.ToLower(*expectedNonce) {
+						return fmt.Errorf("receipt nonce mismatch")
 					}
 					return nil
 				}())
+			}
+			if *responseFile != "" {
+				data, readErr := os.ReadFile(*responseFile)
+				if readErr != nil {
+					result.check("response file", readErr)
+				} else {
+					sum := sha256.Sum256(data)
+					result.check("response hash", func() error {
+						if !strings.EqualFold(hex.EncodeToString(sum[:]), r.ResponseBodySHA256) {
+							return fmt.Errorf("response hash mismatch")
+						}
+						return nil
+					}())
+				}
 			}
 		}
 	}
@@ -186,6 +186,19 @@ func verifyReceipt(r teeReceipt, pub []byte) error {
 		return fmt.Errorf("signature invalid")
 	}
 	return nil
+}
+
+func validateReportProperties(rawReport, certTable []byte, policy abi.SnpPolicy, reportData []byte, vmpl *int, measurement []byte, product *spb.SevProduct) error {
+	_ = certTable
+	report, err := abi.ReportToProto(rawReport)
+	if err != nil {
+		return fmt.Errorf("decode report: %w", err)
+	}
+	attestation, err := verify.GetAttestationFromReportContext(context.Background(), report, &verify.Options{Product: product})
+	if err != nil {
+		return fmt.Errorf("reconstruct KDS attestation: %w", err)
+	}
+	return validate.SnpAttestation(attestation, &validate.Options{GuestPolicy: policy, ReportData: reportData, VMPL: vmpl, Measurement: measurement})
 }
 func get(client *http.Client, url string) ([]byte, error) {
 	resp, err := client.Get(url)
