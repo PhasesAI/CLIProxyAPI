@@ -114,7 +114,8 @@ class PanelState:
             return
         self.ssh = subprocess.Popen([
             "ssh", "-NT", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
-            "-L", f"127.0.0.1:{self.tunnel_port}:127.0.0.1:{self.remote_port}", self.remote,
+            "-L", f"127.0.0.1:{self.tunnel_port}:127.0.0.1:{self.remote_port}",
+            "-L", "127.0.0.1:1455:127.0.0.1:1455", self.remote,
         ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         deadline = time.time() + 10
         while time.time() < deadline:
@@ -291,7 +292,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 provider = str(obj.get("provider", "")).strip()
                 if not provider or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in provider):
                     raise RuntimeError("invalid OAuth provider")
-                _, response = self.state.request("POST", "/v8/management/oauth/auth-url?provider=" + urllib.parse.quote(provider, safe=""), json.dumps(obj).encode(), "application/json")
+                _, response = self.state.request("POST", "/v8/management/oauth/auth-url?provider=" + urllib.parse.quote(provider, safe="") + "&is_webui=true", json.dumps(obj).encode(), "application/json")
                 self.send_json(200, json.loads(response)); return
             elif parsed.path == "/api/oauth/cancel":
                 state = urllib.parse.quote(str(obj.get("state", "")), safe="")
