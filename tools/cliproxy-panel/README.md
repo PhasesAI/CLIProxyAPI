@@ -23,7 +23,11 @@ Run:
 python3 tools/cliproxy-panel/panel.py
 ```
 
-Open `http://127.0.0.1:8787/`.
+Open `http://127.0.0.1:8787/`. This serves the upstream CLIProxyAPI Management
+Center interface with the Auth Files and Quota sections enabled. The local
+proxy rejects configuration writes, plugin management, log deletion, routing
+administration, and arbitrary upstream API calls. The older compact credential
+view remains available at `http://127.0.0.1:8787/simple`.
 
 The OAuth files remain on the workstation. The VPS copies live in tmpfs and
 disappear on reboot. Starting this panel again rehydrates them automatically.

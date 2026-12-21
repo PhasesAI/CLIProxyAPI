@@ -21,6 +21,22 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.request
+
+
+REGULAR_PANEL_ASSET_URL = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/latest/download/management.html"
+REGULAR_PANEL_BLOCKED_ROUTES = (
+    "/config",
+    "/plugins",
+    "/plugin-pages",
+    "/plugin-store",
+    "/logs",
+    "/routing",
+    "/system",
+    "/ai-providers",
+    "/api-keys",
+    "/quick-start",
+)
 
 
 HTML = r'''<!doctype html>
@@ -89,6 +105,37 @@ class PanelState:
         os.chmod(self.key_path, 0o600)
         return key
 
+    def management_asset_path(self) -> Path:
+        path = Path(os.environ.get("CLIPROXY_PANEL_ASSET", "~/.cache/cliproxy-panel/management.html")).expanduser()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not path.exists() or path.stat().st_size < 100000:
+            request = urllib.request.Request(REGULAR_PANEL_ASSET_URL, headers={"User-Agent": "CLIProxyAPI-local-panel"})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                data = response.read(50 << 20)
+            if not data.startswith(b"<!doctype html") and not data.startswith(b"<html"):
+                raise RuntimeError("management panel download was not HTML")
+            path.write_bytes(data)
+            os.chmod(path, 0o600)
+        return path
+
+    def management_html(self) -> bytes:
+        html = self.management_asset_path().read_text(encoding="utf-8", errors="replace")
+        restriction = r'''
+<style id="cliproxy-local-restrictions">
+a[href="/config"],a[href^="/config/"],a[href="/plugins"],a[href^="/plugins/"],a[href^="/plugin-pages"],a[href="/plugin-store"],a[href="/logs"],a[href="/routing"],a[href^="/routing/"],a[href="/system"],a[href="/ai-providers"],a[href="/api-keys"],a[href^="/quick-start"]{display:none!important}
+</style>
+<script id="cliproxy-local-restrictions-script">
+(function(){const blocked=['/config','/plugins','/plugin-pages','/plugin-store','/logs','/routing','/system','/ai-providers','/api-keys','/quick-start'];
+function hidden(path){return blocked.some(x=>path===x||path.startsWith(x+'/'))}
+function scrub(){document.querySelectorAll('a[href]').forEach(a=>{try{if(hidden(new URL(a.href,location.href).pathname)){const item=a.closest('li')||a.parentElement||a;item.style.display='none'}}catch{}});if(location.pathname==='/'||location.pathname==='/management.html'||hidden(location.pathname)){history.replaceState({},'', '/auth-files')}}
+document.addEventListener('DOMContentLoaded',scrub);new MutationObserver(scrub).observe(document.documentElement,{subtree:true,childList:true});scrub();})();
+</script>
+'''
+        marker = "</head>"
+        if marker in html:
+            return html.replace(marker, restriction + marker, 1).encode()
+        return (restriction + html).encode()
+
     def run_ssh(self, command: str, input_data: bytes | None = None) -> bytes:
         p = subprocess.run(["ssh", "-o", "BatchMode=yes", self.remote, command], input=input_data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         if p.returncode:
@@ -130,6 +177,16 @@ class PanelState:
         raise RuntimeError("SSH management tunnel did not become ready")
 
     def request(self, method: str, path: str, body: bytes | None = None, content_type: str | None = None) -> tuple[int, bytes]:
+        status, data, _ = self.request_raw(method, path, body, content_type)
+        if status >= 300:
+            try:
+                detail = json.loads(data).get("error", data.decode(errors="replace"))
+            except Exception:
+                detail = data.decode(errors="replace")
+            raise RuntimeError(f"remote management HTTP {status}: {detail}")
+        return status, data
+
+    def request_raw(self, method: str, path: str, body: bytes | None = None, content_type: str | None = None) -> tuple[int, bytes, dict[str, str]]:
         conn = http.client.HTTPConnection("127.0.0.1", self.tunnel_port, timeout=15)
         headers = {"X-Management-Key": self.key}
         if content_type:
@@ -138,14 +195,9 @@ class PanelState:
         response = conn.getresponse()
         data = response.read()
         status = response.status
+        response_headers = {key.lower(): value for key, value in response.getheaders()}
         conn.close()
-        if status >= 300:
-            try:
-                detail = json.loads(data).get("error", data.decode(errors="replace"))
-            except Exception:
-                detail = data.decode(errors="replace")
-            raise RuntimeError(f"remote management HTTP {status}: {detail}")
-        return status, data
+        return status, data, response_headers
 
     def credentials(self) -> dict:
         return json.loads(self.request("GET", "/v8/management/credentials")[1])
@@ -202,12 +254,95 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    @staticmethod
+    def management_path_allowed(method: str, path: str, body: bytes) -> bool:
+        method = method.upper()
+        if path == "/v8/management/config" or path.startswith("/v8/management/config/"):
+            return method == "GET" and path == "/v8/management/config"
+        if path == "/v8/management/credentials" or path.startswith("/v8/management/credentials/"):
+            return True
+        if path == "/v8/management/oauth" or path.startswith("/v8/management/oauth/"):
+            return True
+        if path == "/v8/management/routing/cooldown/reset":
+            return method == "POST"
+        if path == "/v8/management/server/server-id":
+            return method == "GET"
+        if path == "/v8/management/models/refresh":
+            return method == "POST"
+        if path.startswith("/v8/management/routing/model-definitions/"):
+            return method == "GET"
+        if path == "/v8/management/requests/api-call" and method == "POST":
+            try:
+                request = json.loads(body or b"{}")
+                target = urllib.parse.urlsplit(str(request.get("url", "")))
+                if target.scheme != "https":
+                    return False
+                host = target.hostname.lower() if target.hostname else ""
+                quota_paths = (
+                    (host == "chatgpt.com" and target.path.startswith("/backend-api/wham/")),
+                    (host == "chatgpt.com" and target.path == "/backend-api/subscriptions"),
+                    (host in {"api.kimi.com", "api.kimi.ai"} and target.path.startswith("/coding/v1/usages")),
+                    (host == "cli-chat-proxy.grok.com" and target.path.startswith("/v1/billing")),
+                    (host == "api.x.ai" and (target.path.startswith("/v1/me") or target.path.startswith("/v1/settings"))),
+                )
+                return any(quota_paths)
+            except Exception:
+                return False
+        return False
+
+    @staticmethod
+    def redact_config(value: object, key: str = "") -> object:
+        lowered = key.lower().replace("-", "_")
+        sensitive = ("secret", "password", "token", "api_key", "apikey", "private_key", "access_key")
+        if any(part in lowered for part in sensitive) or lowered in {"keys", "headers"}:
+            if isinstance(value, list):
+                return []
+            if isinstance(value, dict):
+                return {}
+            return ""
+        if isinstance(value, dict):
+            return {str(k): Handler.redact_config(v, str(k)) for k, v in value.items()}
+        if isinstance(value, list):
+            return [Handler.redact_config(v, key) for v in value]
+        return value
+
+    def proxy_management(self, method: str, parsed: urllib.parse.SplitResult, body: bytes) -> None:
+        path = parsed.path
+        if path == "/v8/management/config" and urllib.parse.parse_qs(parsed.query).get("raw", [""])[0].lower() in {"1", "true", "yes"}:
+            self.send_json(403, {"error": "Raw configuration is disabled in the local panel"})
+            return
+        if not self.management_path_allowed(method, path, body):
+            self.send_json(403, {"error": "This management operation is disabled in the local panel"})
+            return
+        remote_path = path + (("?" + parsed.query) if parsed.query else "")
+        content_type = self.headers.get("Content-Type")
+        status, data, headers = self.state.request_raw(method, remote_path, body, content_type)
+        if path == "/v8/management/config" and method.upper() == "GET" and status < 300:
+            try:
+                data = json.dumps(self.redact_config(json.loads(data))).encode()
+                headers["content-type"] = "application/json"
+            except Exception:
+                self.send_json(403, {"error": "Raw configuration is disabled in the local panel"})
+                return
+        self.send_response(status)
+        for key in ("content-type", "etag", "content-disposition", "location", "x-cpa-server-id"):
+            if key in headers:
+                self.send_header(key, headers[key])
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self) -> None:
         try:
             parsed = urllib.parse.urlsplit(self.path)
-            if parsed.path == "/":
+            if parsed.path in {"/", "/management.html"}:
+                data = self.state.management_html()
+                self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+            if parsed.path == "/simple":
                 data = HTML.encode()
                 self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+            if parsed.path.startswith("/v8/management/"):
+                self.proxy_management("GET", parsed, b""); return
             if parsed.path == "/api/credentials":
                 self.send_json(200, self.state.credentials()); return
             if parsed.path == "/api/credential/models":
@@ -237,6 +372,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             parsed = urllib.parse.urlsplit(self.path)
             length = int(self.headers.get("Content-Length", "0"))
             data = self.rfile.read(length)
+            if parsed.path.startswith("/v8/management/"):
+                self.proxy_management("POST", parsed, data); return
             if parsed.path == "/api/sync":
                 self.state.start_tunnel(); self.send_json(200, {"synced": self.state.sync()}); return
             if parsed.path == "/api/refresh":
@@ -302,6 +439,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 self.send_json(404, {"error": "not found"}); return
             self.send_json(200, {"ok": True})
+        except Exception as exc:
+            self.send_json(502, {"error": str(exc)})
+
+    def do_PUT(self) -> None:
+        self.do_management_mutation("PUT")
+
+    def do_PATCH(self) -> None:
+        self.do_management_mutation("PATCH")
+
+    def do_DELETE(self) -> None:
+        self.do_management_mutation("DELETE")
+
+    def do_management_mutation(self, method: str) -> None:
+        try:
+            parsed = urllib.parse.urlsplit(self.path)
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            if parsed.path.startswith("/v8/management/"):
+                self.proxy_management(method, parsed, body); return
+            self.send_json(404, {"error": "not found"})
         except Exception as exc:
             self.send_json(502, {"error": str(exc)})
 
