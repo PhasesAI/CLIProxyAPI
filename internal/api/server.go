@@ -29,6 +29,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/tee"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/wstunnel"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
@@ -120,6 +121,9 @@ type Server struct {
 
 	exampleAPIKeySafeModeEnabled bool
 	exampleAPIKeySafeModeActive  atomic.Bool
+
+	tee    *tee.Service
+	teeErr error
 }
 
 // NewServer creates and initializes a new API server instance.
@@ -182,6 +186,11 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		pluginHost:                   optionState.pluginHost,
 		exampleAPIKeySafeModeEnabled: optionState.exampleAPIKeySafeMode,
 	}
+	if cfg != nil && cfg.Tee.Enabled {
+		s.tee, s.teeErr = tee.New(true)
+	} else {
+		s.tee, s.teeErr = tee.New(false)
+	}
 
 	// Resolve the interceptor host once so startup and reload share the same
 	// wiring. A caller-provided host keeps interceptor dispatch and capability
@@ -224,6 +233,9 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	s.loggerToggle = toggle
 
 	engine.Use(logging.GinLogrusRecovery())
+	if s.tee != nil && s.tee.Enabled() {
+		engine.Use(s.teeMiddleware())
+	}
 	for _, mw := range optionState.extraMiddleware {
 		engine.Use(mw)
 	}
@@ -329,6 +341,9 @@ func (s *Server) Handler() http.Handler {
 // Returns:
 //   - error: An error if the server fails to start
 func (s *Server) Start() error {
+	if s.teeErr != nil {
+		return s.teeErr
+	}
 	if s == nil || s.server == nil {
 		return fmt.Errorf("failed to start HTTP server: server not initialized")
 	}

@@ -44,6 +44,7 @@ const codexAlphaSearchSourceFormat = "codex-alpha-search"
 // setupRoutes configures the API routes for the server.
 // It defines the endpoints and associates them with their respective handlers.
 func (s *Server) setupRoutes() {
+	s.teeRoutes()
 	healthzHandler := func(c *gin.Context) {
 		if c.Request.Method == http.MethodHead {
 			c.Status(http.StatusOK)
@@ -90,7 +91,13 @@ func (s *Server) setupRoutes() {
 		v1.POST("/tts", openaiHandlers.XAITTS)
 		v1.POST("/messages", claudeCodeHandlers.ClaudeMessages)
 		v1.POST("/messages/count_tokens", claudeCodeHandlers.ClaudeCountTokens)
-		v1.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
+		if s.tee != nil && s.tee.Enabled() {
+			v1.GET("/responses", func(c *gin.Context) {
+				c.JSON(http.StatusNotImplemented, gin.H{"error": "TEE mode requires HTTPS responses"})
+			})
+		} else {
+			v1.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
+		}
 		v1.POST("/responses", openaiResponsesHandlers.Responses)
 		v1.POST("/responses/compact", openaiResponsesHandlers.Compact)
 		v1.POST("/alpha/search", s.codexAlphaSearch)
@@ -105,7 +112,13 @@ func (s *Server) setupRoutes() {
 
 	realtimeAuth := realtimeAuthMiddleware(s.accessManager, s.codexLiveHandler)
 	standardAuth := realtimeStandardAuthMiddleware(s.accessManager)
-	s.engine.GET("/v1/realtime", realtimeAuth, s.codexLiveHandler.HandleRealtimeWebsocket)
+	if s.tee != nil && s.tee.Enabled() {
+		s.engine.GET("/v1/realtime", realtimeAuth, func(c *gin.Context) {
+			c.JSON(http.StatusNotImplemented, gin.H{"error": "TEE mode requires HTTPS responses"})
+		})
+	} else {
+		s.engine.GET("/v1/realtime", realtimeAuth, s.codexLiveHandler.HandleRealtimeWebsocket)
+	}
 	s.engine.POST("/v1/realtime", realtimeAuth, s.codexLiveHandler.Handle)
 	s.engine.POST("/v1/realtime/calls", realtimeAuth, s.codexLiveHandler.Handle)
 	s.engine.GET("/v1/realtime/calls/:call_id", realtimeAuth, s.codexLiveHandler.HandleSideband)
@@ -132,7 +145,13 @@ func (s *Server) setupRoutes() {
 	codexDirect := s.engine.Group("/backend-api/codex")
 	codexDirect.Use(AuthMiddleware(s.accessManager))
 	{
-		codexDirect.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
+		if s.tee != nil && s.tee.Enabled() {
+			codexDirect.GET("/responses", func(c *gin.Context) {
+				c.JSON(http.StatusNotImplemented, gin.H{"error": "TEE mode requires HTTPS responses"})
+			})
+		} else {
+			codexDirect.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
+		}
 		codexDirect.POST("/responses", openaiResponsesHandlers.Responses)
 		codexDirect.POST("/responses/compact", openaiResponsesHandlers.Compact)
 		codexDirect.POST("/alpha/search", s.codexAlphaSearch)

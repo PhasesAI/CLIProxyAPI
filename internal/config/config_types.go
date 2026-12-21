@@ -14,6 +14,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// TeeConfig enables cryptographic provenance receipts for official OpenAI routes.
+type TeeConfig struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
+}
+
 // RequestScopedErrorRule configures custom classification and handling for upstream errors.
 type RequestScopedErrorRule struct {
 	// Status matches the HTTP status code of the upstream response (e.g. 400).
