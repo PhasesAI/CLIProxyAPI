@@ -5,9 +5,12 @@ This panel is intended to run on the operator's workstation. It binds to
 credential synchronization and redacted status operations.
 
 It supports local JSON credential upload, automatic synchronization every 30
-seconds, refresh-all, enable/disable, delete, expiry display, and runtime quota
-observations. It deliberately omits configuration editing, arbitrary upstream
-API calls, plugin installation, log deletion, and credential download.
+seconds, refresh-all and per-account refresh, enable/disable, delete, download,
+field editing, model listing, account-pinned verification, quota fetch/reset,
+OAuth login and targeted re-authentication, SIWC status/binding for Codex, plus
+expiry, quota, request totals, recent request buckets, and success-rate display.
+It deliberately omits configuration editing, arbitrary upstream API calls,
+plugin installation, and log deletion.
 
 The VPS management password is generated locally under
 `~/.config/cliproxy-panel/management.key`. The panel places it in the VPS
