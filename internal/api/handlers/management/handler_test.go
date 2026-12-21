@@ -18,6 +18,30 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+func TestNewHandler_EnvironmentSecretRemoteOverrideCanBeDisabled(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "test-secret")
+	t.Setenv("MANAGEMENT_ALLOW_REMOTE", "")
+	h := NewHandler(&config.Config{}, "", nil)
+	if !h.allowRemoteOverride {
+		t.Fatal("unset MANAGEMENT_ALLOW_REMOTE should preserve the historical environment-secret override")
+	}
+	t.Setenv("MANAGEMENT_ALLOW_REMOTE", "0")
+	h = NewHandler(&config.Config{}, "", nil)
+	if h.allowRemoteOverride {
+		t.Fatal("MANAGEMENT_ALLOW_REMOTE=0 must disable the environment-secret override")
+	}
+	t.Setenv("MANAGEMENT_ALLOW_REMOTE", "false")
+	h = NewHandler(&config.Config{}, "", nil)
+	if h.allowRemoteOverride {
+		t.Fatal("MANAGEMENT_ALLOW_REMOTE=false must disable the environment-secret override")
+	}
+	t.Setenv("MANAGEMENT_ALLOW_REMOTE", "1")
+	h = NewHandler(&config.Config{}, "", nil)
+	if !h.allowRemoteOverride {
+		t.Fatal("explicit MANAGEMENT_ALLOW_REMOTE=1 should enable remote override")
+	}
+}
+
 func TestAuthenticateManagementKey_LocalhostIPBan_BlocksCorrectKeyDuringBan(t *testing.T) {
 	h := &Handler{
 		cfg:            &config.Config{},

@@ -76,6 +76,13 @@ type configReloadSnapshot struct {
 func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Manager) *Handler {
 	envSecret, _ := os.LookupEnv("MANAGEMENT_PASSWORD")
 	envSecret = strings.TrimSpace(envSecret)
+	// MANAGEMENT_PASSWORD historically enabled the environment-secret override
+	// whenever it was present. Preserve that behavior for existing deployments,
+	// while allowing operators to explicitly disable remote use with
+	// MANAGEMENT_ALLOW_REMOTE=0 (or false). An explicit true/1 also documents
+	// the intended setting and enables the override.
+	allowRemoteSetting := strings.TrimSpace(os.Getenv("MANAGEMENT_ALLOW_REMOTE"))
+	allowRemoteOverride := !strings.EqualFold(allowRemoteSetting, "0") && !strings.EqualFold(allowRemoteSetting, "false")
 
 	h := &Handler{
 		cfg:                 cfg.CloneForRuntime(),
@@ -83,7 +90,7 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		failedAttempts:      make(map[string]*attemptInfo),
 		authManager:         manager,
 		tokenStore:          sdkAuth.GetTokenStore(),
-		allowRemoteOverride: envSecret != "",
+		allowRemoteOverride: envSecret != "" && allowRemoteOverride,
 		envSecret:           envSecret,
 	}
 	h.startAttemptCleanup()
