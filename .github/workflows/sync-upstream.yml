@@ -1,0 +1,51 @@
+# Merges router-for-me/CLIProxyAPI into our main every 6 hours. Our commits are kept.
+# A merge conflict or a failed build fails the run (GitHub emails the owner) and pushes nothing.
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          # Optional write deploy key. Needed when upstream changes .github/workflows,
+          # which the default token is not allowed to push.
+          ssh-key: ${{ secrets.SYNC_DEPLOY_KEY }}
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/router-for-me/CLIProxyAPI.git main
+          before=$(git rev-parse HEAD)
+          git merge --no-edit FETCH_HEAD
+          [ "$before" = "$(git rev-parse HEAD)" ] || echo 'changed=true' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        if: steps.merge.outputs.changed
+        with:
+          go-version-file: go.mod
+
+      - name: Build and test the merge
+        if: steps.merge.outputs.changed
+        run: |
+          go build ./...
+          go test ./internal/api/... ./internal/tee/...
+
+      - name: Push
+        if: steps.merge.outputs.changed
+        run: git push origin HEAD:main
